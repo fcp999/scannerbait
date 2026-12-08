@@ -1,6 +1,9 @@
 # Scannerbait
 
-A small Flask honeypot for web scanners. It listens on port 80 in the container (port 8099 by default with Compose) and serves synthetic, inert decoy data for common exposure probes.
+A small multi-protocol honeypot. Its web scanner decoy listens on port 80 in
+the container (port 8099 by default with Compose), while separate receive-only
+services record mDNS queries on UDP/5353 and Echo Protocol probes on TCP/UDP 7.
+The port 7 listener never echoes data, so it cannot be used for reflection.
 
 ## What it answers
 
@@ -13,6 +16,7 @@ Every fake credential is marked `DECOY_ONLY`, uses the reserved `.invalid` domai
 ```sh
 docker compose up -d --build
 docker compose logs -f scannerbait
+docker compose logs -f mdns echo
 ```
 
 ## Terminal-control decoy
