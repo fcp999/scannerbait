@@ -20,3 +20,16 @@ services:
       # Hostname the decoys present themselves as, so a probe sees the box's
       # own name rather than an obvious placeholder.
       - SCANNERBAIT_SERVERNAME=${SCANNERBAIT_SERVERNAME:-intranet-dc01.fcp3.me}
+
+  mdns:
+    build: .
+    command: ["python", "mdns.py"]
+    ports:
+      - "5353:5353/udp"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    environment:
+      - PYTHONUNBUFFERED=1
+      - SCANNERBAIT_SYSLOG=${SCANNERBAIT_SYSLOG:-172.17.0.1:514}
