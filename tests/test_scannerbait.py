@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import os
 import tempfile
@@ -125,6 +126,13 @@ class ClientAddressTests(unittest.TestCase):
 
     def setUp(self):
         self.client = scannerbait.app.test_client()
+        # 127.0.0.1 is not a trusted proxy, so a bare test client would have
+        # its X-Forwarded-For ignored. Make the loopback peer trusted, which is
+        # the condition these cases are about: a header HAProxy wrote.
+        patcher = patch.object(scannerbait, "TRUSTED_PROXIES",
+                               [ipaddress.ip_network("127.0.0.1/32")])
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _logged_ip(self, headers):
         with patch.object(scannerbait, "log_event") as log:
@@ -135,9 +143,12 @@ class ClientAddressTests(unittest.TestCase):
         ip, _ = self._logged_ip({"X-Forwarded-For": "203.0.113.7"})
         self.assertEqual(ip, "203.0.113.7")
 
-    def test_takes_leftmost_entry_of_a_chain(self):
-        ip, _ = self._logged_ip({"X-Forwarded-For": "203.0.113.7, 10.0.0.1, 10.0.0.2"})
-        self.assertEqual(ip, "203.0.113.7")
+    def test_forged_leftmost_entry_of_a_chain_is_ignored(self):
+        # HAProxy appends the peer it accepted; everything left of that was
+        # written by the scanner. The last hop is the only trustworthy one, so
+        # a scanner cannot pin its probe on an address it made up.
+        ip, _ = self._logged_ip({"X-Forwarded-For": "203.0.113.7, 10.0.0.1"})
+        self.assertEqual(ip, "10.0.0.1")
 
     def test_ipv4_mapped_ipv6_is_unwrapped(self):
         ip, _ = self._logged_ip({"X-Forwarded-For": "::ffff:198.51.100.9"})

@@ -16,6 +16,21 @@ logger = logging.getLogger("scannerbait")
 logger.setLevel(logging.INFO)
 logger.handlers.clear()
 logger.addHandler(logging.StreamHandler(sys.stdout))
+
+# A durable copy of every event, because `docker logs` is destroyed whenever the
+# container is recreated -- every code change in this project does that, and it
+# silently erased the honeypot's history more than once. The path is on a host
+# bind mount (SCANNERBAIT_EVENT_LOG); an unset or unwritable path degrades to
+# stdout only rather than failing a request.
+EVENT_LOG = os.environ.get("SCANNERBAIT_EVENT_LOG", "")
+if EVENT_LOG:
+    try:
+        _fh = logging.FileHandler(EVENT_LOG, mode="a", encoding="utf-8")
+        _fh.setFormatter(logging.Formatter("%(message)s"))
+        logger.addHandler(_fh)
+    except OSError as _error:
+        logger.warning(format_event("event_log_unavailable", path=EVENT_LOG,
+                                    reason=type(_error).__name__))
 logger.propagate = False
 # Keep Werkzeug's access log from printing attacker-controlled request lines.
 logging.getLogger("werkzeug").setLevel(logging.WARNING)
@@ -462,9 +477,52 @@ def terminal_decoy():
     return Response(body, status=200, content_type="text/plain; charset=utf-8")
 
 
+# Web side of the same tier vocabulary the telnet console uses, so a consumer
+# can compare a host across both surfaces. The tiers mean the same thing:
+#   scan  - fetched the front page or a 404; no discovery attempt
+#   auth  - attempted a login (any credential, successful or not)
+#   control - performed a discovery attempt for credentials, config, or an
+#             execution primitive (the INTENT shapes in the TAXII publisher)
+# `control` on the web side is broader than on telnet because there is no
+# authenticated state to reach: seeking a credential *is* the intrusion.
+WEB_TIERS = {"scan": 1, "auth": 2, "control": 3}
+WEB_SESSIONS = {}
+
+
+def web_tier(path, outcome):
+    """Classify one web hit from what the request achieved.
+
+    ``path`` is accepted so the control tier can be narrowed later (e.g. to
+    credential paths only) without changing every call site; intent is
+    currently read from ``outcome`` alone because the decoy routes already
+    encode it.
+    """
+    if outcome in ("login_probe",):
+        return "auth"
+    if outcome in ("home", "not_found", "product_probe"):
+        return "scan"
+    return "control"
+
+
+def record_web(ip, tier):
+    """Remember the highest tier seen for an address, as the telnet side does."""
+    previous = WEB_SESSIONS.get(ip)
+    rank = WEB_TIERS[tier]
+    if previous is None or rank > WEB_TIERS[previous]:
+        WEB_SESSIONS[ip] = tier
+        if len(WEB_SESSIONS) > 8192:
+            # Bounded: this is a decoy under constant scanning, not a database.
+            for key in list(WEB_SESSIONS)[:2048]:
+                del WEB_SESSIONS[key]
+    return WEB_SESSIONS[ip]
+
+
 @app.route("/", methods=["GET", "HEAD"])
 def index():
-    log_event("request", ip=client_address(), method=request.method, path=request.path, outcome="home")
+    ip = client_address()
+    tier = record_web(ip, web_tier(request.path, "home"))
+    log_event("request", ip=ip, method=request.method, path=request.path, outcome="home",
+              tier=tier)
     return Response("<html><title>Bank of Florida</title><h1>Welcome to Bank of Florida</h1></html>",
                     content_type="text/html; charset=utf-8")
 
@@ -479,9 +537,12 @@ def catch_all(path):
     if normalized in {"/login", "/admin", "/admin/login.asp", "/wp-login.php", "/search"}:
         form = request.form
         # Never store passwords. User-controlled fields are JSON-escaped in logs.
-        log_event("login_probe", ip=client_address(), path=request.path,
+        ip = client_address()
+        tier = record_web(ip, web_tier(request.path, "login_probe"))
+        log_event("login_probe", ip=ip, path=request.path,
                   username=form.get("user", form.get("log", ""))[:120],
-                  password_length=len(form.get("pass", form.get("pwd", ""))))
+                  password_length=len(form.get("pass", form.get("pwd", ""))),
+                  tier=tier)
         if request.method == "GET":
             return Response("<html><title>Staff Sign In</title><form method='post'>"
                             "<input name='user'><input name='pass' type='password'>"
@@ -495,8 +556,11 @@ def catch_all(path):
         return Response("Product unavailable\n", status=404, content_type="text/plain; charset=utf-8")
 
     body, content_type, status = decoy_response(normalized)
-    log_event("request", ip=client_address(), method=request.method, path=request.path,
-              outcome="decoy" if status == 200 else "not_found", status=status)
+    outcome = "decoy" if status == 200 else "not_found"
+    ip = client_address()
+    tier = record_web(ip, web_tier(request.path, outcome))
+    log_event("request", ip=ip, method=request.method, path=request.path,
+              outcome=outcome, status=status, tier=tier)
     return Response(body, status=status, content_type=content_type + "; charset=utf-8")
 
 

@@ -10,8 +10,14 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    volumes:
+      - /var/log/scannerbait:/var/log/scannerbait
     environment:
       - PYTHONUNBUFFERED=1
+      # Durable event log. `docker logs` dies with the container, and every
+      # code change here recreates it -- the honeypot's history was lost twice
+      # before this existed. The host directory is the source of truth.
+      - SCANNERBAIT_EVENT_LOG=${SCANNERBAIT_EVENT_LOG:-/var/log/scannerbait/web.jsonl}
       - SCANNERBAIT_RAW_CONTROLS=${SCANNERBAIT_RAW_CONTROLS:-1}
       # Ship events to the syslog collector on the host (promtail -> loki).
       # The docker0 gateway address works from an isolated compose bridge;
@@ -47,3 +53,29 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - SCANNERBAIT_SYSLOG=${SCANNERBAIT_SYSLOG:-172.17.0.1:514}
+
+  # A SunSpec solar controller console. Scanners that try TCP/23 find an
+  # inverter plant they can "shut down" or throttle; the console records the
+  # attempt and shows the attacker the effect, but no plant is reachable from
+  # this container and no register write leaves the process.
+  telnet:
+    build: .
+    command: ["python", "telnet.py"]
+    ports:
+      - "23:23/tcp"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - /var/log/scannerbait:/var/log/scannerbait
+    environment:
+      - PYTHONUNBUFFERED=1
+      - SCANNERBAIT_EVENT_LOG=/var/log/scannerbait/telnet.jsonl
+      - SCANNERBAIT_SYSLOG=${SCANNERBAIT_SYSLOG:-172.17.0.1:514}
+      # Shares SCANNERBAIT_CRED_SEED and the rotation window with the web
+      # decoys, so the password harvested from /.env is the one the console
+      # accepts.
+      - SCANNERBAIT_TELNET_SITE=${SCANNERBAIT_TELNET_SITE:-PLANT-SE-2}
